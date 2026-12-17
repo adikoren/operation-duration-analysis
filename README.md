@@ -1,18 +1,18 @@
 # Operation Duration Analysis
 
-An R script that reads a CSV of operations, computes each operation's duration (`endtime - starttime`, in seconds), and summarizes the durations per operation type: **Min, Max, Mean, Median** (rounded to 3 decimals).
+An R script that reads a CSV file of operations, computes each operation's duration (`endtime - starttime`, in seconds), and summarizes the durations per operation type: **Min, Max, Mean, Median** (rounded to 3 decimals).
 
-Requirements: **R only**. The solution uses Base R, with no packages and no IDE.
+Requires R. No external packages are needed.
 
 ## Files
 
 | File | Purpose |
 |---|---|
-| `operations_analysis.R` | The script: five functions (`load_data`, `validate_data`, `calculate`, `analyze_operations`, `main`) |
-| `tests.R` | 15 automated tests using `stopifnot()` |
-| `operations.csv` | The original assignment input (only read, never changed) |
-| `results.csv` | Output generated from `operations.csv` |
-| `.gitignore` | Ignores R session files, IDE metadata and macOS files |
+| `operations_analysis.R` | The script: `load_data`, `validate_data`, `calculate`, `analyze_operations`, `main` |
+| `tests.R` | Automated tests using `stopifnot()` |
+| `operations.csv` | The assignment input |
+| `results.csv` | The output generated from `operations.csv` |
+| `.gitignore` | Ignores R session files, IDE files and macOS system files |
 
 ## How to run
 
@@ -22,9 +22,7 @@ From the repository root:
 Rscript operations_analysis.R operations.csv
 ```
 
-Prints the results to the console and saves them to `results.csv`. The script takes exactly one argument, the input CSV path. The output file is always `results.csv`.
-
-The input file must not be `results.csv`. The script checks this with `normalizePath()` and stops with an error, so the input can never be overwritten.
+The script takes exactly one argument, the input CSV path. It prints the results to the console and saves them to `results.csv`. The script refuses to run when the input file is `results.csv`, because that is the output file.
 
 ## How to test
 
@@ -32,51 +30,54 @@ The input file must not be `results.csv`. The script checks this with `normalize
 Rscript tests.R
 ```
 
-Prints one PASS/FAIL line per test and a summary. The exit status is `1` if any test fails.
+The tests print one PASS or FAIL line per test and a summary. The exit status is `1` if any test fails.
 
 ## Input and output
 
-Input: a CSV with a header row and the columns `operationtype`, `starttime`, `endtime`. Extra columns are ignored. Timestamps can be integers or decimals, positive or negative.
+**Input:** a CSV file with a header row and the columns `operationtype`, `starttime` and `endtime`. Extra columns are ignored. Timestamps can be integers or decimals, positive or negative.
 
-Output (`results.csv`):
+**Output:** `results.csv`, with one row per operation type:
 
-```
+```csv
 "operationtype","Min","Max","Mean","Median"
 "delete",4,7,5.5,5.5
 "find",2,5,3.667,4
 "update",7,7,7,7
 ```
 
+## Assumptions
+
+- The input is a standard, well-formed CSV file: a header row, comma-separated values, and one value per field.
+- `starttime` and `endtime` are in seconds, so the durations are in seconds.
+- Operation types are compared exactly. For example, `find` and `Find` are different operation types.
+
 ## Validation
 
-The script stops with a clear message at the first problem. Nothing is silently dropped.
+The script stops at the first problem and prints a clear message. It never drops rows silently.
 
-- Input file exists
-- Required columns exist and no column name is duplicated
-- The dataset has at least one data row
-- No missing values (empty fields, `NA`, `NaN`) in the required columns
-- No empty or blank operation types
-- Timestamps are numeric and not `Inf`
-- Durations are finite (no overflow) and not negative
+- The input file exists.
+- The required columns exist, and no column name is duplicated.
+- The file contains at least one data row.
+- The required columns have no missing values (empty fields, `NA` or `NaN`).
+- No operation type is empty or contains only spaces.
+- Timestamps are numeric and not `Inf`.
+- Durations are finite and not negative.
 
 Zero-duration operations and negative timestamps are valid.
 
-## Assumptions
-
-- The input is a standard, well-formed CSV: a header row, comma separators, one value per field, and UTF-8 or ASCII text. The script does not repair malformed files.
-- `starttime` and `endtime` are in seconds.
-- Operation types are compared exactly (`find` and `Find` are different types).
-- The results are sorted by `aggregate()`, which uses the locale's sort order.
-- The whole file is read into memory, which is fine for a take-home-sized file.
-
 ## Design decisions
 
-- **Five small functions**, each with one job, so each can be explained and changed on its own.
-- **`read.csv()` and `aggregate()`** do the reading and grouping. No custom parsing, serialization or locale handling.
-- **`calculate()` returns a named vector** (Min, Max, Mean, Median). `aggregate()` calls it once per operation type, and the names become the output column names.
-- **Rounding after aggregation**: `round(..., 3)` is applied to the statistics, never to individual durations.
-- **Fail-fast validation** in one function, `validate_data()`, so all the rules are in one place.
-- **Main guard**: `main()` runs only with `Rscript`, so `tests.R` can load the functions without running the program.
+- **Five functions, one job each.** `load_data` reads the file, `validate_data` checks it, `calculate` computes the statistics for one group, `analyze_operations` groups and rounds the results, and `main` runs the steps in order.
+- **Standard R tools.** `read.csv()`, `aggregate()`, `round()` and `write.csv()` do the work.
+- **Statistics in one place.** `calculate()` returns a named vector. `aggregate()` calls it once per operation type, and its names become the output column names.
+- **Rounding after aggregation.** `round(..., 3)` is applied to the statistics, not to the individual durations.
+- **Fail-fast validation.** All checks are in `validate_data()`.
+- **Main guard.** `main()` runs only when the script is executed with `Rscript`. When the script is loaded with `source()`, as `tests.R` does, the functions are defined but `main()` does not run.
+
+## Extensibility
+
+- **New operation types** need no code changes. Each distinct value in `operationtype` becomes its own row in the results.
+- **Additional rows** need no code changes. The statistics are computed from all rows.
 
 ## How to add a statistic
 
@@ -90,19 +91,4 @@ calculate <- function(durations) {
 }
 ```
 
-The new column appears in the console and in `results.csv` automatically.
-
-## Time and space complexity
-
-Let `n` be the number of rows, `c` the number of columns, and `k` the number of operation types.
-
-| Step | Time | Space |
-|---|---|---|
-| Read (`read.csv`) | O(n·c) | O(n·c) |
-| Validation (linear checks) | O(n) | O(n) |
-| Durations (vectorized subtraction) | O(n) | O(n) |
-| Grouping (`aggregate` sorts the `k` types) | O(n + k log k) | O(n) |
-| Min, Max, Mean per group | O(n) in total | O(k) |
-| Median per group (sorts each group) | O(n log n) worst case | O(n) |
-
-Overall: O(n·c + n log n) time and O(n·c) space. The median's sort is the only step that is not strictly linear.
+The new column appears in the console output and in `results.csv` automatically.
