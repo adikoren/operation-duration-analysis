@@ -14,6 +14,13 @@ TIMESTAMP_COLUMNS <- c("starttime", "endtime")
 DEFAULT_OUTPUT_PATH <- "results.csv"
 DECIMAL_PLACES <- 3
 
+# Characters that make an operation type "blank": tab, newline, carriage return, space,
+# non-breaking space, the Unicode space range U+2000..U+200B, and the ideographic space.
+BLANK_CHARACTERS <- intToUtf8(
+  c(0x09, 0x0a, 0x0d, 0x20, 0x00a0, 0x2000:0x200b, 0x3000),
+  multiple = TRUE
+)
+
 # Each statistic: the list NAME becomes the output column name, and the
 # FUNCTION is applied to the durations of one operation type.
 # To add a metric, add one line here, e.g.  Count = length
@@ -37,21 +44,90 @@ load_operations <- function(path) {
     stop("Input file is empty: ", path, call. = FALSE)
   }
 
-  tryCatch(
+  lines <- read_text_lines(path)
+  check_field_counts(lines)
+  parse_csv_lines(lines, path)
+}
+
+# Reads the file as raw UTF-8 text. Invalid bytes are an error, never silently skipped.
+read_text_lines <- function(path) {
+  lines <- tryCatch(
+    readLines(path, warn = FALSE, encoding = "UTF-8"),
+    error = function(e) {
+      stop("Could not read input file '", path, "': ", conditionMessage(e), call. = FALSE)
+    }
+  )
+
+  invalid <- which(!validUTF8(lines))
+  if (length(invalid) > 0) {
+    stop("Input file is not valid UTF-8 text (line ", invalid[1],
+         "). Save the CSV file as UTF-8.", call. = FALSE)
+  }
+
+  lines <- remove_utf8_bom(lines)
+  Encoding(lines) <- "UTF-8"
+  lines
+}
+
+# Excel can write a UTF-8 byte-order mark (3 bytes) at the start of the file.
+# It is removed at the byte level, so the result does not depend on the locale.
+remove_utf8_bom <- function(lines) {
+  bom <- as.raw(c(0xef, 0xbb, 0xbf))
+  first_bytes <- charToRaw(lines[1])
+  if (length(first_bytes) >= 3 && identical(first_bytes[1:3], bom)) {
+    lines[1] <- rawToChar(first_bytes[-(1:3)])
+  }
+  lines
+}
+
+# read.csv() silently shifts columns when a row has more fields than the header.
+# count.fields() counts the fields of every non-blank line, so we can reject mismatches clearly.
+check_field_counts <- function(lines) {
+  connection <- textConnection(lines, encoding = "UTF-8")
+  on.exit(close(connection))
+  field_counts <- count.fields(connection, sep = ",", quote = "\"", blank.lines.skip = TRUE)
+
+  header_count <- field_counts[1]
+  data_counts <- field_counts[-1]
+  wrong_rows <- which(is.na(data_counts) | data_counts != header_count)
+  if (length(wrong_rows) > 0) {
+    stop_on_rows(paste0("Wrong number of fields (the header has ", header_count, ")"),
+                 wrong_rows)
+  }
+  invisible(TRUE)
+}
+
+# Parses the already validated lines into a data frame of character columns.
+parse_csv_lines <- function(lines, path) {
+  # encoding = "UTF-8" keeps non-ASCII text intact in every locale (a plain text= argument
+  # would turn Hebrew into <U+...> escapes under the C locale).
+  connection <- textConnection(lines, encoding = "UTF-8")
+  on.exit(close(connection))
+
+  data <- tryCatch(
     # colClasses = "character": we validate and convert the values ourselves.
     # check.names = FALSE: keep duplicate column names visible so we can reject them.
-    # fileEncoding = "UTF-8-BOM": also handles CSV files saved by Excel.
-    read.csv(
-      path,
-      colClasses = "character",
-      check.names = FALSE,
-      stringsAsFactors = FALSE,
-      fileEncoding = "UTF-8-BOM"
+    # Warnings are turned into errors so no row can be lost silently.
+    withCallingHandlers(
+      read.csv(
+        connection,
+        colClasses = "character",
+        check.names = FALSE,
+        stringsAsFactors = FALSE
+      ),
+      warning = function(w) stop(conditionMessage(w), call. = FALSE)
     ),
     error = function(e) {
       stop("Could not parse CSV file '", path, "': ", conditionMessage(e), call. = FALSE)
     }
   )
+
+  # The input was validated as UTF-8, so mark the names and values as UTF-8 too.
+  Encoding(names(data)) <- "UTF-8"
+  for (column in names(data)) {
+    Encoding(data[[column]]) <- "UTF-8"
+  }
+  data
 }
 
 # ---- 2. Validation ----------------------------------------------------------
@@ -114,8 +190,13 @@ check_missing_values <- function(data) {
 
 check_operation_types <- function(data) {
   types <- data$operationtype
-  # Empty strings were already rejected; here we catch "   " (spaces only).
-  blank <- nzchar(types) & !nzchar(trimws(types))
+  # trimws() only removes ASCII spaces, so remove every blank character explicitly
+  # (fixed = TRUE avoids regular-expression locale issues).
+  without_blanks <- types
+  for (blank_char in BLANK_CHARACTERS) {
+    without_blanks <- gsub(blank_char, "", without_blanks, fixed = TRUE)
+  }
+  blank <- nzchar(types) & !nzchar(without_blanks)
   if (any(blank)) {
     stop_on_rows("Empty or whitespace-only operationtype", which(blank))
   }
@@ -157,6 +238,29 @@ check_durations <- function(data) {
   invisible(TRUE)
 }
 
+# Refuses output paths that would overwrite the input, or that point into a missing folder.
+check_output_path <- function(input_path, output_path) {
+  if (dir.exists(output_path)) {
+    stop("Output path is a folder, not a file: ", output_path, call. = FALSE)
+  }
+
+  output_dir <- dirname(output_path)
+  if (!dir.exists(output_dir)) {
+    stop("Output folder does not exist: ", output_dir, call. = FALSE)
+  }
+
+  full_input <- normalizePath(input_path, mustWork = FALSE)
+  full_output <- file.path(normalizePath(output_dir), basename(output_path))
+  # Case-insensitive file systems (macOS default) can name the same file in two ways.
+  same_file <- identical(full_input, full_output) ||
+    (file.exists(output_path) && tolower(full_input) == tolower(full_output))
+  if (same_file) {
+    stop("Output path is the same file as the input, which would overwrite the input data: ",
+         output_path, call. = FALSE)
+  }
+  invisible(TRUE)
+}
+
 # ---- 3. Calculation ---------------------------------------------------------
 
 # Vectorized: subtracts the whole starttime column from the endtime column at once.
@@ -175,19 +279,26 @@ calculate_statistics <- function(durations, statistics = STATISTICS) {
 analyze_operations <- function(data, statistics = STATISTICS) {
   durations <- calculate_durations(data)
 
+  # Fixed byte-order sorting: the row order is the same on every machine and locale.
+  types <- data$operationtype
+  type_levels <- sort(unique(types), method = "radix")
+
   # split() groups the durations by operation type: a named list, one element per type.
-  durations_by_type <- split(durations, data$operationtype)
+  durations_by_type <- split(durations, factor(types, levels = type_levels))
 
   # One named numeric vector of statistics per operation type.
   stats_by_type <- lapply(durations_by_type, calculate_statistics, statistics = statistics)
 
   # rbind stacks them into a matrix: one row per type, one column per statistic.
+  # unname() keeps the type names out of the matrix: under a C locale, rbind() cannot
+  # translate non-ASCII names, so the type names are added from type_levels instead.
   # Rounding happens here, after aggregation, never on the individual durations.
-  stats_matrix <- round(do.call(rbind, stats_by_type), DECIMAL_PLACES)
+  stats_matrix <- round(do.call(rbind, unname(stats_by_type)), DECIMAL_PLACES)
 
   # Convert the matrix into a regular data frame with the type as the first column.
+  # type_levels is in the same order as the rows, because split() follows the factor levels.
   data.frame(
-    operationtype = rownames(stats_matrix),
+    operationtype = type_levels,
     stats_matrix,
     row.names = NULL,
     check.names = FALSE,
@@ -209,10 +320,25 @@ print_results <- function(results) {
 }
 
 save_results <- function(results, path) {
-  write.csv(results, path, row.names = FALSE)
+  # useBytes = TRUE writes the UTF-8 bytes unchanged, so non-ASCII operation types
+  # are written correctly in every locale (write.csv() would escape them under C).
+  writeLines(enc2utf8(format_csv_lines(results)), path, useBytes = TRUE)
+}
+
+# Formats the results as CSV lines in the same layout as write.csv():
+# quoted text, unquoted numbers, quoted header.
+format_csv_lines <- function(results) {
+  quote_text <- function(x) paste0('"', gsub('"', '""', x, fixed = TRUE), '"')
+  columns <- lapply(results, function(column) {
+    if (is.numeric(column)) as.character(column) else quote_text(column)
+  })
+  header <- paste(quote_text(names(results)), collapse = ",")
+  c(header, do.call(paste, c(columns, sep = ",")))
 }
 
 run_analysis <- function(input_path, output_path = DEFAULT_OUTPUT_PATH) {
+  # Checked first, so a bad output path fails before anything is printed or written.
+  check_output_path(input_path, output_path)
   results <- calculate_results(input_path)
   print_results(results)
   save_results(results, output_path)

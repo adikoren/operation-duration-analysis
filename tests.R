@@ -38,10 +38,31 @@ with_csv_file <- function(csv_lines, code) {
   code(path)
 }
 
-# Runs a CSV through the full pipeline (load, validate, analyze).
-results_for_lines <- function(csv_lines, statistics = STATISTICS) {
-  with_csv_file(csv_lines, function(path) calculate_results(path, statistics = statistics))
+# Writes the given lines to a temporary file as raw UTF-8 bytes, runs `code(path)`,
+# and deletes the file afterwards. Raw bytes keep the test independent of the locale.
+with_raw_file <- function(raw_bytes, code) {
+  path <- tempfile(fileext = ".csv")
+  on.exit(unlink(path), add = TRUE)
+  writeBin(raw_bytes, path)
+  code(path)
 }
+
+# UTF-8 bytes of the lines, joined with newlines and ending with a newline.
+utf8_bytes <- function(lines) {
+  charToRaw(paste0(paste(lines, collapse = "\n"), "\n"))
+}
+
+# Runs a CSV (given as lines of text) through the full pipeline (load, validate, analyze).
+results_for_lines <- function(csv_lines, statistics = STATISTICS) {
+  with_raw_file(utf8_bytes(csv_lines), function(path) {
+    calculate_results(path, statistics = statistics)
+  })
+}
+
+# A non-ASCII operation type ("שלום"), written with \u escapes so this file stays ASCII.
+HEBREW_TYPE <- "שלום"
+Encoding(HEBREW_TYPE) <- "UTF-8"  # explicit mark: some locales do not mark \u escapes
+UTF8_BOM <- as.raw(c(0xef, 0xbb, 0xbf))
 
 # Checks that `code()` fails and that the error message matches `pattern`.
 expect_error_matching <- function(code, pattern) {
@@ -420,6 +441,133 @@ test_sourcing_does_not_run_main <- function() {
   stopifnot("sourcing must not print anything" = length(output) == 0)
 }
 
+# ---- Encoding, file format and output safety tests --------------------------
+
+test_utf8_bom_is_accepted <- function() {
+  bytes <- c(UTF8_BOM, utf8_bytes(c("operationtype,starttime,endtime", "find,1,5", "find,3,8")))
+  with_raw_file(bytes, function(path) {
+    results <- calculate_results(path)
+    expected <- data.frame(operationtype = "find", Min = 4, Max = 5, Mean = 4.5, Median = 4.5,
+                           stringsAsFactors = FALSE)
+    stopifnot("a UTF-8 BOM must not change the header or the results" =
+                isTRUE(all.equal(results, expected)))
+  })
+}
+
+test_missing_final_newline_is_accepted <- function() {
+  bytes <- charToRaw("operationtype,starttime,endtime\nfind,1,5\nfind,3,8")
+  with_raw_file(bytes, function(path) {
+    results <- calculate_results(path)
+    stopifnot("the last line without a newline must still be read" =
+                results$Min == 4 && results$Max == 5)
+  })
+}
+
+test_non_ascii_operation_types_are_kept <- function() {
+  results <- results_for_lines(c(
+    "operationtype,starttime,endtime",
+    paste0(HEBREW_TYPE, ",1,5"),
+    paste0(HEBREW_TYPE, ",2,4")
+  ))
+  stopifnot("Hebrew operation type must be kept unchanged" =
+              identical(enc2utf8(results$operationtype), HEBREW_TYPE))
+  stopifnot("durations of the Hebrew type are 4 and 2" = results$Min == 2 && results$Max == 4)
+}
+
+test_invalid_utf8_is_reported <- function() {
+  bytes <- c(
+    utf8_bytes(c("operationtype,starttime,endtime", "find,1,5")),
+    charToRaw("find,"), as.raw(0xff), charToRaw(",8\n")
+  )
+  with_raw_file(bytes, function(path) {
+    expect_error_matching(function() calculate_results(path),
+                          "not valid UTF-8 text \\(line 3\\)")
+  })
+}
+
+test_non_breaking_space_operation_type_is_reported <- function() {
+  expect_error_matching(
+    function() results_for_lines(c("operationtype,starttime,endtime", " ,1,5")),
+    "whitespace-only operationtype"
+  )
+}
+
+test_row_with_extra_field_is_reported <- function() {
+  expect_error_matching(
+    function() results_for_lines(c(
+      "operationtype,starttime,endtime",
+      "find,1,5",
+      "find,3,8,extra"
+    )),
+    "Wrong number of fields.*row\\(s\\): 2"
+  )
+}
+
+test_row_with_missing_field_is_reported <- function() {
+  expect_error_matching(
+    function() results_for_lines(c("operationtype,starttime,endtime", "find,1")),
+    "Wrong number of fields.*row\\(s\\): 1"
+  )
+}
+
+test_operation_types_are_sorted_in_byte_order <- function() {
+  # Byte order is the same in every locale: "Delete" (uppercase) sorts before "find".
+  results <- results_for_lines(c(
+    "operationtype,starttime,endtime",
+    "find,1,5",
+    "Delete,2,4",
+    "update,1,2"
+  ))
+  stopifnot("types must be in byte order" =
+              identical(results$operationtype, c("Delete", "find", "update")))
+}
+
+test_cli_hebrew_output_is_utf8 <- function() {
+  input_path <- tempfile(fileext = ".csv")
+  output_path <- tempfile(fileext = ".csv")
+  on.exit(unlink(c(input_path, output_path)), add = TRUE)
+  writeBin(utf8_bytes(c("operationtype,starttime,endtime",
+                        paste0(HEBREW_TYPE, ",1,5"), paste0(HEBREW_TYPE, ",2,4"))),
+           input_path)
+
+  run <- run_script(c(input_path, output_path))
+
+  stopifnot("script should exit with status 0" = run$status == 0)
+  saved <- readLines(output_path, warn = FALSE)
+  stopifnot("saved CSV must be valid UTF-8" = all(validUTF8(saved)))
+  # Compare bytes: the expected bytes are exactly the UTF-8 encoding of the Hebrew row.
+  stopifnot("Hebrew row must be written unchanged" =
+              identical(charToRaw(saved[2]),
+                        charToRaw(paste0("\"", HEBREW_TYPE, "\",2,4,3,3"))))
+}
+
+test_cli_output_same_as_input_is_refused <- function() {
+  work_file <- tempfile(fileext = ".csv")
+  on.exit(unlink(work_file), add = TRUE)
+  file.copy(EXAMPLE_PATH, work_file)
+  original_lines <- readLines(work_file)
+
+  # The same file, also written through a different path spelling ("./").
+  same_file_other_spelling <- file.path(dirname(work_file), ".", basename(work_file))
+  for (output in c(work_file, same_file_other_spelling)) {
+    run <- run_script(c(work_file, output))
+    stopifnot("script should refuse to overwrite its input" = run$status != 0)
+    stopifnot("error should explain the overwrite risk" = any(grepl("same file", run$output)))
+  }
+  stopifnot("input file must be unchanged" = identical(readLines(work_file), original_lines))
+}
+
+test_cli_missing_output_folder_is_refused <- function() {
+  missing_folder <- tempfile("no_such_folder_")
+  run <- run_script(c(EXAMPLE_PATH, file.path(missing_folder, "out.csv")))
+
+  stopifnot("script should fail for a missing output folder" = run$status != 0)
+  stopifnot("error should name the missing folder" =
+              any(grepl("Output folder does not exist", run$output)))
+  stopifnot("no results should be printed before the failure" =
+              !any(grepl("operationtype", run$output)))
+}
+
 # ---- Test runner ------------------------------------------------------------
 
 run_test <- function(name, test_function) {
@@ -475,7 +623,18 @@ tests <- list(
   "CLI: default output is results.csv" = test_cli_default_output_is_results_csv,
   "CLI: no arguments shows usage" = test_cli_without_arguments_shows_usage,
   "CLI: missing file fails" = test_cli_missing_file_fails,
-  "Sourcing does not run main()" = test_sourcing_does_not_run_main
+  "Sourcing does not run main()" = test_sourcing_does_not_run_main,
+  "UTF-8 BOM is accepted" = test_utf8_bom_is_accepted,
+  "Missing final newline is accepted" = test_missing_final_newline_is_accepted,
+  "Non-ASCII operation types are kept" = test_non_ascii_operation_types_are_kept,
+  "Invalid UTF-8 is reported with line number" = test_invalid_utf8_is_reported,
+  "Non-breaking-space operation type is reported" = test_non_breaking_space_operation_type_is_reported,
+  "Row with an extra field is reported" = test_row_with_extra_field_is_reported,
+  "Row with a missing field is reported" = test_row_with_missing_field_is_reported,
+  "Operation types are sorted in byte order" = test_operation_types_are_sorted_in_byte_order,
+  "CLI: Hebrew output is valid UTF-8" = test_cli_hebrew_output_is_utf8,
+  "CLI: output equal to input is refused" = test_cli_output_same_as_input_is_refused,
+  "CLI: missing output folder is refused" = test_cli_missing_output_folder_is_refused
 )
 
 cat("Running", length(tests), "tests\n\n")

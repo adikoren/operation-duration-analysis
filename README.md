@@ -80,7 +80,8 @@ The console pads every column to the same number of decimals (R's normal formatt
 - Any additional columns are allowed and ignored.
 - Timestamps may be integers or decimals, negative or positive. Rows may be in any order.
 - Operation types are arbitrary text and are compared exactly (case-sensitive).
-- A UTF-8 byte-order mark (written by Excel) is accepted.
+- The file must be **UTF-8** text. A UTF-8 byte-order mark (written by Excel) is accepted.
+- Non-ASCII text such as Hebrew operation types is supported in any locale, and the output CSV is always UTF-8.
 
 ## Validation behavior
 
@@ -90,15 +91,20 @@ Invalid input stops the script with a clear message and a non-zero exit status. 
 |---|---|
 | File exists and is readable | `Input file not found: x.csv` |
 | File is not empty | `Input file is empty` |
+| File is valid UTF-8 text | `Input file is not valid UTF-8 text (line 3). Save the CSV file as UTF-8.` |
 | No duplicate column names | `Duplicate column name(s) in CSV header: starttime` |
 | Required columns present | `Missing required column(s): endtime. Found columns: ...` |
 | At least one data row | `The CSV file has a header but no data rows.` |
+| Every data row has the same number of fields as the header | `Wrong number of fields (the header has 3) at data row(s): 2` |
 | No missing values (empty field or `NA`) in required columns | `Missing value in column 'endtime' at data row(s): 3` |
-| Operation type not empty or whitespace-only | `Empty or whitespace-only operationtype at data row(s): 2` |
+| Operation type not empty or whitespace-only (spaces, tabs, non-breaking and other Unicode spaces) | `Empty or whitespace-only operationtype at data row(s): 2` |
 | Timestamps are numeric | `Non-numeric value in column 'starttime' ...` |
 | Timestamps are finite (no `Inf`, `-Inf`, `NaN`) | `Non-finite value (Inf, -Inf or NaN) in column 'endtime' ...` |
 | Durations are finite (no overflow) | `Non-finite duration ...` |
 | `endtime` is not earlier than `starttime` | `endtime is earlier than starttime (negative duration) ...` |
+| Output path is not the input file | `Output path is the same file as the input, which would overwrite the input data` |
+| Output folder exists (checked before anything is printed) | `Output folder does not exist: reports` |
+| Output path is a file, not a folder | `Output path is a folder, not a file: ...` |
 
 Zero-duration operations (`endtime == starttime`) are valid. Negative timestamps are valid. The script does not restrict operation types to a fixed list.
 
@@ -110,6 +116,9 @@ Zero-duration operations (`endtime == starttime`) are valid. Negative timestamps
 - **Rounding after aggregation**: values are rounded to 3 decimals with `round()` only once, at the end. Durations are never rounded individually. Values stay numeric; they are never converted to strings.
 - **Fail-fast validation**: each check stops at the first problem instead of dropping rows.
 - **Input read as text, then converted**: `read.csv(colClasses = "character")` lets the script report exactly which value is not a valid number. `check.names = FALSE` keeps duplicate column names visible so they can be rejected.
+- **Strict reading**: the file is read as raw UTF-8 lines first. Invalid bytes, and rows whose field count differs from the header, are errors with a row number. `read.csv()` warnings are turned into errors, so no row is ever dropped silently.
+- **Locale independence**: the input is read through a UTF-8 text connection and the output is written as UTF-8 bytes. The results are the same under the C, UTF-8 and other locales (the test suite runs under both C and UTF-8).
+- **Deterministic order**: operation types are sorted in byte order (`sort(..., method = "radix")`), so the row order is the same on every machine.
 - **Main guard**: `operations_analysis.R` runs `main()` only when executed with `Rscript`. `tests.R` can `source()` it without side effects.
 
 ## Assumptions
@@ -117,7 +126,7 @@ Zero-duration operations (`endtime == starttime`) are valid. Negative timestamps
 - `starttime` and `endtime` are in seconds, so durations are in seconds.
 - Operation types are matched exactly. `"find"` and `"Find"`, or `"find "` (with a trailing space), are different types.
 - Rounding uses R's `round()`, so exact halves at the 4th decimal follow R's rounding rule.
-- Results are sorted alphabetically by operation type.
+- Results are sorted by operation type in byte order, so uppercase letters come before lowercase (`Delete` before `find`). This order does not depend on the locale.
 - Median of an even number of values is the mean of the two middle values (R's `median()`).
 - The whole file is read into memory. This is fine for a take-home-sized file; a very large file would need a different approach.
 
@@ -127,7 +136,7 @@ Let `n` be the number of data rows, `c` the number of columns, `k` the number of
 
 | Step | Time | Space |
 |---|---|---|
-| Load (`read.csv`) | O(n·c) | O(n·c) |
+| Load (read lines, `count.fields` check, `read.csv`) | O(n·c) | O(n·c) |
 | Validation (each check is one linear pass) | O(n) | O(n) temporary logical vectors |
 | Durations (vectorized subtraction) | O(n) | O(n) |
 | Grouping (`split`, sorts the `k` distinct types) | O(n + k log k) | O(n) |
