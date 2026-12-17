@@ -3,8 +3,7 @@
 # Assumption: the input is a standard, well-formed CSV file (header row, comma separators).
 #
 # Usage (from the repository root):
-#   Rscript operations_analysis.R operations.csv              # writes results.csv
-#   Rscript operations_analysis.R operations.csv my_out.csv   # custom output file
+#   Rscript operations_analysis.R operations.csv    # prints the results and writes results.csv
 
 # Statistics for one group of durations. To add a statistic, add one line here:
 # the names become the output column names, so nothing else has to change.
@@ -79,13 +78,17 @@ analyze_operations <- function(data) {
 
 main <- function() {
   args <- commandArgs(trailingOnly = TRUE)
-  if (length(args) < 1 || length(args) > 2) {
-    stop("Usage: Rscript operations_analysis.R <input.csv> [output.csv]", call. = FALSE)
+  if (length(args) != 1) {
+    stop("Usage: Rscript operations_analysis.R <input.csv>", call. = FALSE)
   }
   input_path <- args[1]
-  output_path <- if (length(args) == 2) args[2] else "results.csv"
-  if (output_path == input_path) {
-    stop("The output file must differ from the input file", call. = FALSE)
+  output_path <- "results.csv"
+
+  # Never overwrite the input: if it is results.csv, refuse to run.
+  # normalizePath() turns both names into full paths, so "./results.csv" is caught too.
+  if (normalizePath(input_path, mustWork = FALSE) ==
+      file.path(normalizePath("."), output_path)) {
+    stop("The input file is results.csv, the output file. Rename the input file.", call. = FALSE)
   }
 
   data <- load_data(input_path)

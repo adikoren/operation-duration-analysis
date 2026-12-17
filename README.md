@@ -22,13 +22,9 @@ From the repository root:
 Rscript operations_analysis.R operations.csv
 ```
 
-Prints the results and writes `results.csv`.
+Prints the results to the console and saves them to `results.csv`. The script takes exactly one argument, the input CSV path. The output file is always `results.csv`.
 
-```bash
-Rscript operations_analysis.R operations.csv my_results.csv
-```
-
-Same, with a custom output file (it must differ from the input file).
+The input file must not be `results.csv`. The script checks this with `normalizePath()` and stops with an error, so the input can never be overwritten.
 
 ## How to test
 
