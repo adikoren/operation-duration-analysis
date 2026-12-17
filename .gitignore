@@ -1,0 +1,20 @@
+# R session and history files
+.Rhistory
+.RData
+.Rapp.history
+.Ruserdata/
+
+# RStudio / IDE metadata
+.Rproj.user/
+*.Rproj
+.vscode/
+.idea/
+*.swp
+
+# macOS system files
+.DS_Store
+._*
+.AppleDouble
+.LSOverride
+.Spotlight-V100
+.Trashes

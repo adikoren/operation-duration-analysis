@@ -1,0 +1,4 @@
+"operationtype","Min","Max","Mean","Median"
+"delete",4,7,5.5,5.5
+"find",2,5,3.667,4
+"update",7,7,7,7
